@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Card, Button, Form, Alert, ProgressBar } from 'react-bootstrap';
 import './App.css';
 
@@ -102,10 +102,10 @@ interface AuditResult {
   conflictScore: number;
   auditStatus: AuditStatus;
   rawAuditStatus?: string;
-  neuralPrediction: string;
-  neuralConfidence: number;
+  neuralPrediction?: string;
+  neuralConfidence?: number;
   rules: RuleEvaluation[];
-  knowledgeCoverage: number;
+  knowledgeCoverage?: number;
   evidenceForMutant?: number;
   evidenceForWildtype?: number;
   ambiguitySignal?: number;
@@ -114,6 +114,14 @@ interface AuditResult {
   evidenceAgainstNeuralPred?: number;
   supportRuleIds?: string[];
   oppositionRuleIds?: string[];
+  firedRuleIds?: string[];
+  predicateActivations?: Record<string, number>;
+  derivedFacts?: Array<{
+    predicate?: string;
+    value?: number;
+    confidence?: number;
+    source?: string;
+  }>;
   hasMissingEvidence?: boolean;
   missingPredicates?: string[];
   ns4Activation?: number;
@@ -277,6 +285,8 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
   const [budgetPercent, setBudgetPercent] = useState(20);
   const [lastSubmittedFeatures, setLastSubmittedFeatures] = useState<PatientFeatures | null>(null);
   const [backendHealth, setBackendHealth] = useState<'unknown' | 'ok' | 'unreachable'>('unknown');
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef<number>(0);
 
   // Controlled form state for Patient Ingestion
   const [formAge, setFormAge] = useState<string>('62');
@@ -286,11 +296,25 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
   const [formPWildtype, setFormPWildtype] = useState<string>('0.9179');
   const [formSubjectId, setFormSubjectId] = useState<string>('CASE_001');
 
+  // Abort any active backend request on component unmount
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort('unmount');
+      abortControllerRef.current = null;
+      requestSeqRef.current += 1;
+    };
+  }, []);
+
   // Sync with parent `demo` prop
   useEffect(() => {
+    abortControllerRef.current?.abort('mode-switch');
+    abortControllerRef.current = null;
+    requestSeqRef.current += 1;
+
     const nextMode = demo ? 'demo' : 'real';
     setMode(nextMode);
     setDemoDataFlag(demo);
+    setLoading(false);
     setError(null);
 
     if (demo) {
@@ -349,6 +373,18 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
         return;
       }
 
+      // Abort any previous in-flight request and clear stale results
+      abortControllerRef.current?.abort('superseded');
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const reqId = ++requestSeqRef.current;
+      let timedOut = false;
+      const timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort('timeout');
+      }, 15000);
+
+      setResult(null);
       setLoading(true);
 
       try {
@@ -367,6 +403,7 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(payload),
+          signal: controller.signal,
         });
 
         if (!response.ok) {
@@ -380,7 +417,20 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
           throw new Error(`${detail}${extra}`);
         }
 
-        const trace: ReasoningTrace = await response.json();
+        const trace: ReasoningTrace = await response.json().catch(() => {
+          throw new Error('Invalid JSON response received from backend.');
+        });
+
+        if (
+          !trace ||
+          typeof trace !== 'object' ||
+          typeof trace.conflict_score !== 'number' ||
+          typeof trace.audit_status !== 'string'
+        ) {
+          throw new Error('Unexpected response format returned by backend.');
+        }
+
+        if (reqId !== requestSeqRef.current) return;
         setBackendHealth('ok');
 
         const auditStatusMap: Record<string, AuditStatus> = {
@@ -400,7 +450,9 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
           rawAuditStatus: trace.audit_status,
           neuralPrediction: trace.neural_prediction,
           neuralConfidence: trace.neural_confidence,
-          rules: mapRuleEvaluations(trace.rule_evaluations || []),
+          rules: Array.isArray(trace.rule_evaluations)
+            ? mapRuleEvaluations(trace.rule_evaluations)
+            : [],
           knowledgeCoverage: trace.knowledge_coverage,
           evidenceForMutant: trace.evidence_for_mutant,
           evidenceForWildtype: trace.evidence_for_wildtype,
@@ -410,6 +462,9 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
           evidenceAgainstNeuralPred: trace.evidence_against_neural_pred,
           supportRuleIds: trace.support_rule_ids,
           oppositionRuleIds: trace.opposition_rule_ids,
+          firedRuleIds: trace.fired_rule_ids,
+          predicateActivations: trace.predicate_activations,
+          derivedFacts: Array.isArray(trace.derived_facts) ? trace.derived_facts : undefined,
           hasMissingEvidence: trace.has_missing_evidence,
           missingPredicates: trace.missing_predicates,
           ns4Activation: trace.ns4_activation,
@@ -424,6 +479,13 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
           demoDataFlag: false,
         });
       } catch (err) {
+        if (reqId !== requestSeqRef.current) return;
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          if (timedOut) {
+            setError('Request timed out after 15 seconds. Please verify the backend is running and retry.');
+          }
+          return;
+        }
         const msg =
           err instanceof Error
             ? err.message
@@ -431,7 +493,10 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
         setError(msg);
         console.error('Audit API error:', err);
       } finally {
-        setLoading(false);
+        window.clearTimeout(timeoutId);
+        if (reqId === requestSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [mode]
@@ -681,11 +746,13 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                   isNaN(pMutant) ||
                   isNaN(pWildtype)
                 ) {
+                  setResult(null);
                   setError('Validation error: Please enter valid numeric values for all fields.');
                   return;
                 }
 
                 if (age < 0 || age > 120) {
+                  setResult(null);
                   setError('Validation error: Age must be between 0 and 120.');
                   return;
                 }
@@ -698,6 +765,7 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                   pWildtype < 0 ||
                   pWildtype > 1
                 ) {
+                  setResult(null);
                   setError(
                     'Validation error: Enhancing Fraction, P(mutant), and P(wildtype) must be between 0 and 1.'
                   );
@@ -945,10 +1013,10 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                 <div className="metric-tile">
                   <div className="metric-label">NEURAL PREDICTION</div>
                   <div className="metric-value tabular-nums">
-                    {result.neuralPrediction}
+                    {result.neuralPrediction || 'Not available'}
                   </div>
                   <div className="metric-sub tabular-nums">
-                    Confidence: {result.neuralConfidence.toFixed(3)}
+                    Confidence: {formatMetric(result.neuralConfidence)}
                     {result.demoDataFlag ? ' (DEMO)' : ''}
                   </div>
                 </div>
@@ -956,7 +1024,7 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                 <div className="metric-tile">
                   <div className="metric-label">EVIDENCE FOR MUTANT</div>
                   <div className="metric-value tabular-nums text-info">
-                    {(result.evidenceForMutant ?? 0).toFixed(3)}
+                    {formatMetric(result.evidenceForMutant)}
                   </div>
                   <div className="metric-sub">
                     NS1 symbolic support{result.demoDataFlag ? ' (DEMO)' : ''}
@@ -966,7 +1034,7 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                 <div className="metric-tile">
                   <div className="metric-label">EVIDENCE FOR WILDTYPE</div>
                   <div className="metric-value tabular-nums text-info">
-                    {(result.evidenceForWildtype ?? 0).toFixed(3)}
+                    {formatMetric(result.evidenceForWildtype)}
                   </div>
                   <div className="metric-sub">
                     NS2 symbolic support{result.demoDataFlag ? ' (DEMO)' : ''}
@@ -976,7 +1044,7 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                 <div className="metric-tile">
                   <div className="metric-label">AMBIGUITY SIGNAL (NS3)</div>
                   <div className="metric-value tabular-nums text-warning">
-                    {(result.ambiguitySignal ?? 0).toFixed(3)}
+                    {formatMetric(result.ambiguitySignal)}
                   </div>
                   <div className="metric-sub">
                     Mixed evidence{result.demoDataFlag ? ' (DEMO)' : ''}
@@ -991,10 +1059,12 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                     KNOWLEDGE COVERAGE {result.demoDataFlag ? '(DEMO)' : ''}
                   </span>
                   <span className="text-sm font-medium tabular-nums">
-                    {result.knowledgeCoverage.toFixed(3)}
+                    {formatMetric(result.knowledgeCoverage)}
                   </span>
                 </div>
-                <ProgressBar now={result.knowledgeCoverage * 100} />
+                {typeof result.knowledgeCoverage === 'number' && Number.isFinite(result.knowledgeCoverage) && (
+                  <ProgressBar now={result.knowledgeCoverage * 100} />
+                )}
 
                 {(result.rawAuditStatus || result.ns4ReductionApplied || result.hasMissingEvidence || result.operatorConfig) && (
                   <div className="trace-meta-row mt-2">
@@ -1005,12 +1075,12 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                     )}
                     {result.rawConflictScore !== undefined && (
                       <span>
-                        Raw Conflict: <code className="tabular-nums">{result.rawConflictScore.toFixed(3)}</code>
+                        Raw Conflict: <code className="tabular-nums">{formatMetric(result.rawConflictScore)}</code>
                       </span>
                     )}
                     {result.ns4Activation !== undefined && (
                       <span>
-                        NS4: <code className="tabular-nums">{result.ns4Activation.toFixed(3)}</code>
+                        NS4: <code className="tabular-nums">{formatMetric(result.ns4Activation)}</code>
                         {result.ns4ReductionApplied ? ' (reduced)' : ''}
                       </span>
                     )}
@@ -1105,6 +1175,50 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                 )}
               </details>
 
+              {/* Canonical ReasoningTrace Details (Real Backend) */}
+              {(result.predicateActivations || result.derivedFacts || result.firedRuleIds) && (
+                <details className="mt-3">
+                  <summary className="section-summary">
+                    Reasoning Trace Details ({result.demoDataFlag ? 'DEMO' : 'Backend'})
+                  </summary>
+                  <div className="subpanel mt-2 text-xs">
+                    {result.firedRuleIds && (
+                      <div className="mb-2">
+                        <span className="metric-label">Fired Rules: </span>
+                        <code>{result.firedRuleIds.length > 0 ? result.firedRuleIds.join(', ') : 'None'}</code>
+                      </div>
+                    )}
+                    {result.predicateActivations && (
+                      <div className="mb-2">
+                        <div className="metric-label mb-1">Predicate Activations</div>
+                        <div className="trace-meta-row">
+                          {Object.entries(result.predicateActivations)
+                            .filter(([k]) => !k.includes(':'))
+                            .map(([k, v]) => (
+                              <span key={k}>
+                                {k}: <code className="tabular-nums">{formatMetric(v)}</code>
+                              </span>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+                    {result.derivedFacts && result.derivedFacts.length > 0 && (
+                      <div>
+                        <div className="metric-label mb-1">Derived Facts</div>
+                        <div className="trace-meta-row">
+                          {result.derivedFacts.map((f, idx) => (
+                            <span key={idx}>
+                              <code>{f.predicate || 'Fact'}</code> ={' '}
+                              <code className="tabular-nums">{formatMetric(f.value)}</code>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </details>
+              )}
+
               {/* Batch Triage Section */}
               <div className="subpanel mt-4">
                 <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
@@ -1182,6 +1296,10 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
 }
 
 // --- Helper functions ---
+function formatMetric(val: number | undefined | null, decimals = 3): string {
+  return typeof val === 'number' && Number.isFinite(val) ? val.toFixed(decimals) : 'Not available';
+}
+
 function hexToRgb(hex: string): [number, number, number] {
   const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
   return result
