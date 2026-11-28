@@ -569,7 +569,106 @@ code {
   border: 1px solid rgba(100, 116, 139, 0.3);
 }
 
+.no-uppercase {
+  text-transform: none;
+}
+
+/* Inline field validation */
+.form-control.is-invalid {
+  border-color: #ef4444;
+}
+
+.field-error-text {
+  margin-top: 0.25rem;
+  font-size: 0.72rem;
+  color: #fca5a5;
+}
+
+/* Reasoning Trace structured layout */
+.trace-section {
+  padding-bottom: 0.65rem;
+  margin-bottom: 0.65rem;
+  border-bottom: 1px solid #1e293b;
+}
+
+.trace-section:last-child {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border-bottom: none;
+}
+
+.trace-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem 1rem;
+}
+
+@media (max-width: 540px) {
+  .trace-kv-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.trace-facts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.trace-kv-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.5rem;
+  background-color: #121826;
+  border: 1px solid #1e293b;
+  border-radius: 0.25rem;
+}
+
+/* Mobile stacked rule table (<= 640px) */
+@media (max-width: 640px) {
+  .rule-table thead {
+    display: none;
+  }
+
+  .rule-table,
+  .rule-table tbody,
+  .rule-table tr,
+  .rule-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .rule-table tr {
+    padding: 0.55rem 0;
+    border-bottom: 1px solid #263147;
+  }
+
+  .rule-table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.75rem;
+    padding: 0.25rem 0.25rem;
+    border-bottom: none;
+    text-align: right !important;
+  }
+
+  .rule-table td::before {
+    content: attr(data-label);
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #94a3b8;
+    text-align: left;
+    flex-shrink: 0;
+  }
+}
+
 /* Utilities */
+.ml-1 { margin-left: 0.25rem; }
 .d-flex { display: flex; }
 .justify-content-between { justify-content: space-between; }
 .align-items-center { align-items: center; }

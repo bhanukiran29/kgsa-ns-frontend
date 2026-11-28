@@ -285,6 +285,12 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
   const [budgetPercent, setBudgetPercent] = useState(20);
   const [lastSubmittedFeatures, setLastSubmittedFeatures] = useState<PatientFeatures | null>(null);
   const [backendHealth, setBackendHealth] = useState<'unknown' | 'ok' | 'unreachable'>('unknown');
+  const [fieldErrors, setFieldErrors] = useState<{
+    age?: string;
+    enhancingFraction?: string;
+    pMutant?: string;
+    pWildtype?: string;
+  }>({});
   const abortControllerRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef<number>(0);
 
@@ -294,7 +300,7 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
   const [formNeuralPred, setFormNeuralPred] = useState<'IDH_mutant' | 'IDH_wildtype'>('IDH_wildtype');
   const [formPMutant, setFormPMutant] = useState<string>('0.0821');
   const [formPWildtype, setFormPWildtype] = useState<string>('0.9179');
-  const [formSubjectId, setFormSubjectId] = useState<string>('CASE_001');
+  const [formSubjectId, setFormSubjectId] = useState<string>('DEMO-UCSF-PDGM-0001');
 
   // Abort any active backend request on component unmount
   useEffect(() => {
@@ -316,16 +322,24 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
     setDemoDataFlag(demo);
     setLoading(false);
     setError(null);
+    setFieldErrors({});
 
     if (demo) {
       const sample = demoCases[0]!;
       setCaseData(sample);
       setResult(buildDemoAuditResult(sample));
       setLastSubmittedFeatures(null);
+      setFormSubjectId(sample.subjectId || sample.id || 'DEMO-UCSF-PDGM-0001');
+      setFormAge(String(sample.age));
+      setFormEnhFrac(String(sample.enhancingFraction));
+      setFormNeuralPred(sample.neuralPred);
+      setFormPMutant(String(sample.pMutant));
+      setFormPWildtype(String(sample.pWildtype));
     } else {
       setCaseData(null);
       setLastSubmittedFeatures(null);
       setResult((prev) => (prev?.demoDataFlag ? null : prev));
+      setFormSubjectId((prev) => (prev.startsWith('DEMO-') ? 'CASE_001' : prev));
     }
   }, [demo]);
 
@@ -735,40 +749,50 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
               onSubmit={(e) => {
                 e.preventDefault();
                 setError(null);
+                setFieldErrors({});
                 const age = parseFloat(formAge);
                 const enhancingFraction = parseFloat(formEnhFrac);
                 const pMutant = parseFloat(formPMutant);
                 const pWildtype = parseFloat(formPWildtype);
 
-                if (
-                  isNaN(age) ||
-                  isNaN(enhancingFraction) ||
-                  isNaN(pMutant) ||
-                  isNaN(pWildtype)
-                ) {
-                  setResult(null);
-                  setError('Validation error: Please enter valid numeric values for all fields.');
-                  return;
+                const nextFieldErrors: {
+                  age?: string;
+                  enhancingFraction?: string;
+                  pMutant?: string;
+                  pWildtype?: string;
+                } = {};
+
+                if (isNaN(age)) nextFieldErrors.age = 'Enter a valid number.';
+                else if (age < 0 || age > 120) nextFieldErrors.age = 'Must be between 0 and 120.';
+
+                if (isNaN(enhancingFraction)) nextFieldErrors.enhancingFraction = 'Enter a valid number.';
+                else if (enhancingFraction < 0 || enhancingFraction > 1) {
+                  nextFieldErrors.enhancingFraction = 'Must be between 0 and 1.';
                 }
 
-                if (age < 0 || age > 120) {
-                  setResult(null);
-                  setError('Validation error: Age must be between 0 and 120.');
-                  return;
-                }
+                if (isNaN(pMutant)) nextFieldErrors.pMutant = 'Enter a valid number.';
+                else if (pMutant < 0 || pMutant > 1) nextFieldErrors.pMutant = 'Must be between 0 and 1.';
 
-                if (
-                  enhancingFraction < 0 ||
-                  enhancingFraction > 1 ||
-                  pMutant < 0 ||
-                  pMutant > 1 ||
-                  pWildtype < 0 ||
-                  pWildtype > 1
-                ) {
+                if (isNaN(pWildtype)) nextFieldErrors.pWildtype = 'Enter a valid number.';
+                else if (pWildtype < 0 || pWildtype > 1) nextFieldErrors.pWildtype = 'Must be between 0 and 1.';
+
+                if (Object.keys(nextFieldErrors).length > 0) {
+                  setFieldErrors(nextFieldErrors);
                   setResult(null);
-                  setError(
-                    'Validation error: Enhancing Fraction, P(mutant), and P(wildtype) must be between 0 and 1.'
-                  );
+                  if (
+                    isNaN(age) ||
+                    isNaN(enhancingFraction) ||
+                    isNaN(pMutant) ||
+                    isNaN(pWildtype)
+                  ) {
+                    setError('Validation error: Please enter valid numeric values for all fields.');
+                  } else if (age < 0 || age > 120) {
+                    setError('Validation error: Age must be between 0 and 120.');
+                  } else {
+                    setError(
+                      'Validation error: Enhancing Fraction, P(mutant), and P(wildtype) must be between 0 and 1.'
+                    );
+                  }
                   return;
                 }
 
@@ -801,11 +825,16 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                   <Form.Control
                     type="number"
                     name="age"
+                    className={fieldErrors.age ? 'is-invalid' : ''}
                     value={formAge}
-                    onChange={(e) => setFormAge(e.target.value)}
+                    onChange={(e) => {
+                      setFormAge(e.target.value);
+                      if (fieldErrors.age) setFieldErrors((prev) => ({ ...prev, age: undefined }));
+                    }}
                     placeholder="e.g., 62"
                     required
                   />
+                  {fieldErrors.age && <div className="field-error-text">{fieldErrors.age}</div>}
                 </Form.Group>
 
                 <Form.Group controlId="formEnhFrac">
@@ -814,11 +843,20 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                     type="number"
                     name="enhancingFraction"
                     step="0.01"
+                    className={fieldErrors.enhancingFraction ? 'is-invalid' : ''}
                     value={formEnhFrac}
-                    onChange={(e) => setFormEnhFrac(e.target.value)}
+                    onChange={(e) => {
+                      setFormEnhFrac(e.target.value);
+                      if (fieldErrors.enhancingFraction) {
+                        setFieldErrors((prev) => ({ ...prev, enhancingFraction: undefined }));
+                      }
+                    }}
                     placeholder="e.g., 0.48"
                     required
                   />
+                  {fieldErrors.enhancingFraction && (
+                    <div className="field-error-text">{fieldErrors.enhancingFraction}</div>
+                  )}
                 </Form.Group>
 
                 <Form.Group controlId="formNeuralPred">
@@ -842,11 +880,16 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                     type="number"
                     name="pMutant"
                     step="0.0001"
+                    className={fieldErrors.pMutant ? 'is-invalid' : ''}
                     value={formPMutant}
-                    onChange={(e) => setFormPMutant(e.target.value)}
+                    onChange={(e) => {
+                      setFormPMutant(e.target.value);
+                      if (fieldErrors.pMutant) setFieldErrors((prev) => ({ ...prev, pMutant: undefined }));
+                    }}
                     placeholder="e.g., 0.0821"
                     required
                   />
+                  {fieldErrors.pMutant && <div className="field-error-text">{fieldErrors.pMutant}</div>}
                 </Form.Group>
 
                 <Form.Group controlId="formPWildtype">
@@ -855,11 +898,20 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                     type="number"
                     name="pWildtype"
                     step="0.0001"
+                    className={fieldErrors.pWildtype ? 'is-invalid' : ''}
                     value={formPWildtype}
-                    onChange={(e) => setFormPWildtype(e.target.value)}
+                    onChange={(e) => {
+                      setFormPWildtype(e.target.value);
+                      if (fieldErrors.pWildtype) {
+                        setFieldErrors((prev) => ({ ...prev, pWildtype: undefined }));
+                      }
+                    }}
                     placeholder="e.g., 0.9179"
                     required
                   />
+                  {fieldErrors.pWildtype && (
+                    <div className="field-error-text">{fieldErrors.pWildtype}</div>
+                  )}
                 </Form.Group>
               </div>
 
@@ -923,7 +975,7 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                     {result.demoDataFlag && <span className="demo-inline-tag">DEMO</span>}
                   </div>
                   <p className="text-xs text-muted mt-1 mb-3">
-                    C ∈ [0, 1]; higher indicates greater conflict between neural prediction and domain knowledge.
+                    C ∈ [0, 1] · &lt;0.25 Concordant · 0.25–0.50 Review · ≥0.50 High Conflict
                   </p>
 
                   <Alert
@@ -960,7 +1012,7 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                         cy="84"
                         r="68"
                         fill="none"
-                        stroke="#242e42"
+                        stroke={conflictScoreVal === 0 && result.auditStatus === 'pass' ? 'rgba(16, 185, 129, 0.28)' : '#242e42'}
                         strokeWidth="11"
                       />
                       <circle
@@ -974,6 +1026,16 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                         strokeDasharray={circumference}
                         strokeDashoffset={dashOffset}
                         transform="rotate(-90 84 84)"
+                      />
+                      {/* 0.35 threshold marker (126 deg from top) */}
+                      <line
+                        x1="84"
+                        y1="10"
+                        x2="84"
+                        y2="22"
+                        stroke="#94a3b8"
+                        strokeWidth="1.5"
+                        transform="rotate(126 84 84)"
                       />
                       <text
                         x="84"
@@ -1013,11 +1075,10 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                 <div className="metric-tile">
                   <div className="metric-label">NEURAL PREDICTION</div>
                   <div className="metric-value tabular-nums">
-                    {result.neuralPrediction || 'Not available'}
+                    {formatNeuralPredLabel(result.neuralPrediction)}
                   </div>
                   <div className="metric-sub tabular-nums">
                     Confidence: {formatMetric(result.neuralConfidence)}
-                    {result.demoDataFlag ? ' (DEMO)' : ''}
                   </div>
                 </div>
 
@@ -1027,7 +1088,7 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                     {formatMetric(result.evidenceForMutant)}
                   </div>
                   <div className="metric-sub">
-                    NS1 symbolic support{result.demoDataFlag ? ' (DEMO)' : ''}
+                    NS1 symbolic support
                   </div>
                 </div>
 
@@ -1037,7 +1098,7 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                     {formatMetric(result.evidenceForWildtype)}
                   </div>
                   <div className="metric-sub">
-                    NS2 symbolic support{result.demoDataFlag ? ' (DEMO)' : ''}
+                    NS2 symbolic support
                   </div>
                 </div>
 
@@ -1047,7 +1108,7 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                     {formatMetric(result.ambiguitySignal)}
                   </div>
                   <div className="metric-sub">
-                    Mixed evidence{result.demoDataFlag ? ' (DEMO)' : ''}
+                    Mixed evidence
                   </div>
                 </div>
               </div>
@@ -1105,13 +1166,13 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                   Rule Evaluations {result.demoDataFlag ? '(DEMO) ' : ''}(NS1–NS3)
                 </summary>
                 <div className="table-wrap mt-2">
-                  <table className="data-table">
+                  <table className="data-table rule-table">
                     <thead>
                       <tr>
                         <th>Rule</th>
                         <th>Conclusion</th>
                         <th>Status</th>
-                        <th className="text-right">Activation (α)</th>
+                        <th className="text-right">Activation (<span className="no-uppercase">α</span>)</th>
                         <th>Antecedents</th>
                         <th>Contribution</th>
                       </tr>
@@ -1129,24 +1190,24 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                         const contribution = getRuleContribution(rule, result);
                         return (
                           <tr key={i}>
-                            <td className="font-medium">{rule.ruleId}</td>
-                            <td>{HYPOTHESIS_LABELS[rule.hypothesis] || rule.hypothesis}</td>
-                            <td>
+                            <td data-label="Rule" className="font-medium">{rule.ruleId}</td>
+                            <td data-label="Conclusion">{HYPOTHESIS_LABELS[rule.hypothesis] || rule.hypothesis}</td>
+                            <td data-label="Status">
                               <span className={`rule-state ${rule.active ? 'rule-fired' : 'rule-inactive'}`}>
                                 {rule.active ? 'FIRED' : 'INACTIVE'}
                               </span>
                             </td>
-                            <td className="text-right tabular-nums">
+                            <td data-label="Activation (α)" className="text-right tabular-nums">
                               {rule.product.toFixed(3)}
                             </td>
-                            <td className="text-xs text-muted tabular-nums">
+                            <td data-label="Antecedents" className="text-xs text-muted tabular-nums">
                               {antEntries.length > 0
                                 ? antEntries
                                     .map(([k, v]) => `${k}: ${Number(v).toFixed(3)}`)
                                     .join(', ')
                                 : '—'}
                             </td>
-                            <td className="text-xs">
+                            <td data-label="Contribution" className="text-xs">
                               <span
                                 className={
                                   contribution.includes('Opposes')
@@ -1183,34 +1244,48 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                   </summary>
                   <div className="subpanel mt-2 text-xs">
                     {result.firedRuleIds && (
-                      <div className="mb-2">
-                        <span className="metric-label">Fired Rules: </span>
-                        <code>{result.firedRuleIds.length > 0 ? result.firedRuleIds.join(', ') : 'None'}</code>
+                      <div className="trace-section">
+                        <div className="metric-label mb-1">Fired Rules</div>
+                        <div className="d-flex flex-wrap gap-2">
+                          {result.firedRuleIds.length > 0 ? (
+                            result.firedRuleIds.map((rid) => (
+                              <span key={rid} className="rule-state rule-fired">
+                                {rid}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-muted">None</span>
+                          )}
+                        </div>
                       </div>
                     )}
                     {result.predicateActivations && (
-                      <div className="mb-2">
+                      <div className="trace-section">
                         <div className="metric-label mb-1">Predicate Activations</div>
-                        <div className="trace-meta-row">
+                        <div className="trace-kv-grid">
                           {Object.entries(result.predicateActivations)
                             .filter(([k]) => !k.includes(':'))
                             .map(([k, v]) => (
-                              <span key={k}>
-                                {k}: <code className="tabular-nums">{formatMetric(v)}</code>
-                              </span>
+                              <div key={k} className="trace-kv-item">
+                                <span className="text-muted">{k}</span>
+                                <code className="tabular-nums">{formatMetric(v)}</code>
+                              </div>
                             ))}
                         </div>
                       </div>
                     )}
                     {result.derivedFacts && result.derivedFacts.length > 0 && (
-                      <div>
+                      <div className="trace-section">
                         <div className="metric-label mb-1">Derived Facts</div>
-                        <div className="trace-meta-row">
+                        <div className="trace-facts-list">
                           {result.derivedFacts.map((f, idx) => (
-                            <span key={idx}>
-                              <code>{f.predicate || 'Fact'}</code> ={' '}
+                            <div key={idx} className="trace-kv-item">
+                              <span>
+                                {f.predicate ? HYPOTHESIS_LABELS[f.predicate] || f.predicate : 'Fact'}{' '}
+                                {f.predicate && <code className="ml-1">{f.predicate}</code>}
+                              </span>
                               <code className="tabular-nums">{formatMetric(f.value)}</code>
-                            </span>
+                            </div>
                           ))}
                         </div>
                       </div>
@@ -1257,13 +1332,9 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                     <tbody>
                       {batchPrioritizedCases.map((caseItem, i) => (
                         <tr key={i}>
-                          <td>
-                            {caseItem.patientId}
-                            {caseItem.demoDataFlag ? ' (DEMO)' : ''}
-                          </td>
+                          <td>{caseItem.patientId}</td>
                           <td className="text-right font-medium tabular-nums">
                             {caseItem.conflictScore.toFixed(3)}
-                            {caseItem.demoDataFlag ? ' (DEMO)' : ''}
                           </td>
                           <td>
                             <span
@@ -1278,7 +1349,6 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
                               }
                             >
                               {caseItem.auditStatus.toUpperCase()}
-                              {caseItem.demoDataFlag ? ' (DEMO)' : ''}
                             </span>
                           </td>
                         </tr>
@@ -1296,6 +1366,13 @@ function AuditDashboard({ initialCase, demo = true, onToggleMode }: Props) {
 }
 
 // --- Helper functions ---
+function formatNeuralPredLabel(pred: string | undefined | null): string {
+  if (!pred) return 'Not available';
+  if (pred === 'IDH_mutant') return 'IDH Mutant';
+  if (pred === 'IDH_wildtype') return 'IDH Wildtype';
+  return pred;
+}
+
 function formatMetric(val: number | undefined | null, decimals = 3): string {
   return typeof val === 'number' && Number.isFinite(val) ? val.toFixed(decimals) : 'Not available';
 }
